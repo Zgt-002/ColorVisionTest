@@ -18,6 +18,8 @@ jobs:
   build-windows:
     runs-on: windows-2022
     timeout-minutes: 30
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     defaults:
       run:
         shell: pwsh
@@ -81,9 +83,50 @@ jobs:
           Compress-Archive -LiteralPath $packageDir -DestinationPath "$packageDir.zip"
 
       - name: Upload Windows package
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           path: .codex-tmp/ColorVisionTest-Windows-x64.zip
           archive: false
           include-hidden-files: true
           if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build-windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Windows package
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build-windows.outputs.artifact-id }}
+          path: .codex-tmp/release-package
+          skip-decompress: true
+
+      - name: Publish GitHub Release
+        shell: bash
+        working-directory: .codex-tmp/release-package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v0.1.${GITHUB_RUN_NUMBER}"
+          archive="ColorVisionTest-Windows-x64.zip"
+          executable="ColorVisionTest.exe"
+
+          if published=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets \
+            --jq '(.isDraft | not) and ([.assets[].name] | contains(["ColorVisionTest-Windows-x64.zip", "ColorVisionTest.exe"]))' \
+            2>/dev/null) && [[ "$published" == true ]]; then
+            exit 0
+          fi
+
+          unzip -p "$archive" "ColorVisionTest-Windows-x64/$executable" > "$executable"
+          gh release create "$tag" "$archive" "$executable" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "ColorVisionTest $tag" \
+            --notes '下载 ZIP 并完整解压后运行 ColorVisionTest.exe。单独下载的 EXE 需与 ZIP 中的 Qt 和 MinGW 运行库放在同一目录。' \
+            --generate-notes
