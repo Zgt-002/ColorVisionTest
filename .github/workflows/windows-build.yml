@@ -1,0 +1,88 @@
+name: Build ColorVisionTest for Windows
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: colorvisiontest-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install Qt 5.15.2 and MinGW 8.1
+        uses: jurplel/install-qt-action@v4.3.1
+        with:
+          version: '5.15.2'
+          arch: win64_mingw81
+          tools: tools_mingw,qt.tools.win64_mingw810
+          cache: true
+
+      - name: Build release executable
+        run: |
+          $project = Join-Path $env:GITHUB_WORKSPACE 'ColorVisionTest\ColorVisionTest.pro'
+          $buildDir = Join-Path $env:GITHUB_WORKSPACE '.codex-tmp\windows-build'
+          New-Item -ItemType Directory -Force $buildDir | Out-Null
+          Set-Location -LiteralPath $buildDir
+
+          qmake $project -spec win32-g++ 'CONFIG+=release' 'CONFIG-=debug'
+          if ($LASTEXITCODE -ne 0) { throw "qmake failed with exit code $LASTEXITCODE" }
+          mingw32-make -j2 release
+          if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
+
+      - name: Package Windows application
+        run: |
+          $exePath = Join-Path $env:GITHUB_WORKSPACE '.codex-tmp\windows-build\release\ColorVisionTest.exe'
+          $packageDir = Join-Path $env:GITHUB_WORKSPACE '.codex-tmp\ColorVisionTest-Windows-x64'
+          New-Item -ItemType Directory -Force $packageDir | Out-Null
+          $deployedExe = Join-Path $packageDir 'ColorVisionTest.exe'
+          Copy-Item -LiteralPath $exePath -Destination $deployedExe
+
+          $windeployqt = Join-Path $env:QT_ROOT_DIR 'bin\windeployqt.exe'
+          & $windeployqt --release --compiler-runtime --dir $packageDir $deployedExe
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed with exit code $LASTEXITCODE" }
+
+          $requiredFiles = @(
+            'Qt5Core.dll',
+            'Qt5Gui.dll',
+            'Qt5Widgets.dll',
+            'libgcc_s_seh-1.dll',
+            'libstdc++-6.dll',
+            'libwinpthread-1.dll',
+            'platforms\qwindows.dll',
+            'imageformats\qjpeg.dll'
+          )
+          foreach ($file in $requiredFiles) {
+            $path = Join-Path $packageDir $file
+            if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Required runtime file is missing: $path"
+            }
+          }
+
+          Compress-Archive -LiteralPath $packageDir -DestinationPath "$packageDir.zip"
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v7
+        with:
+          path: .codex-tmp/ColorVisionTest-Windows-x64.zip
+          archive: false
+          include-hidden-files: true
+          if-no-files-found: error
