@@ -57,7 +57,8 @@ jobs:
           Copy-Item -LiteralPath $exePath -Destination $deployedExe
 
           $windeployqt = Join-Path $env:QT_ROOT_DIR 'bin\windeployqt.exe'
-          & $windeployqt --release --compiler-runtime --dir $packageDir $deployedExe
+          # Qt 5.15.2 MinGW needs automatic build-type detection to find the platform plugin.
+          & $windeployqt --compiler-runtime --dir $packageDir $deployedExe
           if ($LASTEXITCODE -ne 0) { throw "windeployqt failed with exit code $LASTEXITCODE" }
 
           $requiredFiles = @(
